@@ -26,7 +26,7 @@ final class CategoryStore {
             items = FocusCategory.defaults
         }
 
-        normalizeRatios()
+        // 比例完全由用户决定：启动时不重新分配，避免上次填的数字被悄悄改掉。
         save()
     }
 
@@ -44,34 +44,24 @@ final class CategoryStore {
         return category(id: id)
     }
 
-    func add() {
-        guard items.count < 8 else { return }
+    @discardableResult
+    func add() -> UUID? {
+        guard items.count < 8 else { return nil }
 
-        let share = 1.0 / Double(items.count + 1)
-        let remaining = 1 - share
-        let total = items.reduce(0) { $0 + max(0, $1.ratio) }
-
-        if total > 0 {
-            for index in items.indices {
-                items[index].ratio = max(0, items[index].ratio) / total * remaining
-            }
-        }
-
-        items.append(
-            FocusCategory(
-                name: "新分类",
-                symbol: "sparkles",
-                colorIndex: items.count % CategoryPalette.hexes.count,
-                ratio: share
-            )
+        // 新分类默认占比 0%，不自动从其他分类里挪比例，交给用户自己填。
+        let category = FocusCategory(
+            name: "新分类",
+            symbol: "sparkles",
+            colorIndex: items.count % CategoryPalette.hexes.count,
+            ratio: 0
         )
-        normalizeRatios()
+        items.append(category)
+        return category.id
     }
 
     func remove(id: UUID) {
         guard items.count > 1 else { return }
         items.removeAll { $0.id == id }
-        normalizeRatios()
     }
 
     // 修改都按 ID 查找，行视图被删除后不会越界访问数组。
@@ -90,20 +80,7 @@ final class CategoryStore {
         items[index].ratio = Double(min(100, max(0, percent))) / 100
     }
 
-    /// 按现有比例缩放到合计 100%。
-    func normalizeRatios() {
-        let positives = items.map { max(0, $0.ratio) }
-        let total = positives.reduce(0, +)
-
-        if total <= 0 {
-            averageRatios()
-        } else {
-            for index in items.indices {
-                items[index].ratio = positives[index] / total
-            }
-        }
-    }
-
+    /// 所有分类平分 100%。
     func averageRatios() {
         let share = 1.0 / Double(max(1, items.count))
         for index in items.indices {

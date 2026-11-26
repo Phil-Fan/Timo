@@ -12,19 +12,24 @@ struct StatsView: View {
     var refreshToken: Int = 0
 
     @State private var calendarEntries: [CalendarFocusEntry] = []
+    /// 默认看本周，可以切换到按天查看。
+    @State private var scope: StatsScope = .week
+    /// 按天视角里选中的专注日起点。
+    @State private var selectedDay: Date = FocusDay.start(of: Date())
 
     private var accent: Color {
         TomatoTheme.focus
     }
 
-    private var target: Int {
+    private var dailyTarget: Int {
         max(1, settings.dailyTargetMinutes)
     }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
-                todayCard
+                scopeBar
+                summaryCard
                 weekCard
                 categoryCard
             }
@@ -44,20 +49,127 @@ struct StatsView: View {
         }
     }
 
-    // MARK: - 今天
+    // MARK: - 范围切换
 
-    private var todayCard: some View {
-        HStack(spacing: 22) {
+    private var scopeBar: some View {
+        HStack(spacing: 10) {
+            Picker("统计范围", selection: $scope) {
+                Text("本周").tag(StatsScope.week)
+                Text("按天").tag(StatsScope.day)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 132)
+
+            Spacer(minLength: 0)
+
+            if scope == .day {
+                dayPicker
+            } else {
+                Text(weekRangeText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    /// 按天视角：只在本周范围内前后翻看。
+    private var dayPicker: some View {
+        HStack(spacing: 4) {
+            Button {
+                shiftSelectedDay(by: -1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 22, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canSelectPreviousDay)
+            .help("前一天")
+            .accessibilityLabel("前一天")
+
+            Text(selectedDayTitle)
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .frame(minWidth: 104)
+
+            Button {
+                shiftSelectedDay(by: 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 22, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canSelectNextDay)
+            .help("后一天")
+            .accessibilityLabel("后一天")
+
+            if !selectedDayIsToday {
+                Button("今天") {
+                    selectDay(Date())
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .help("回到今天")
+            }
+        }
+    }
+
+    // MARK: - 汇总
+
+    @ViewBuilder
+    private var summaryCard: some View {
+        if scope == .week {
+            summary(
+                title: "本周",
+                detail: "目标 \(weekTarget) 分钟 · 已过 \(elapsedWeekDays)/7 天",
+                minutes: weekMinutes,
+                target: weekTarget,
+                count: weekRecords.count,
+                stats: weekStats,
+                calendarMinutes: weekCalendarMinutes
+            )
+        } else {
+            summary(
+                title: selectedDayIsToday ? "今天" : selectedDayTitle,
+                detail: "目标 \(dailyTarget) 分钟",
+                minutes: dayMinutes,
+                target: dailyTarget,
+                count: dayRecords.count,
+                stats: dayStats,
+                calendarMinutes: dayCalendarMinutes
+            )
+        }
+    }
+
+    private func summary(
+        title: String,
+        detail: String,
+        minutes: Int,
+        target: Int,
+        count: Int,
+        stats: [CategoryStat],
+        calendarMinutes: Int
+    ) -> some View {
+        let rings = rings(for: stats)
+        let closed = rings.filter(\.isClosed).count
+        let completion = Int((Double(minutes) / Double(max(1, target)) * 100).rounded())
+
+        return HStack(spacing: 22) {
             ActivityRingsView(rings: rings, size: 176) {
                 VStack(spacing: 1) {
-                    Text("\(completionPercent)%")
+                    Text("\(completion)%")
                         .font(.system(size: 24, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .contentTransition(.numericText())
 
-                    Text("\(todayMinutes)/\(target)")
+                    Text("\(minutes)/\(target)")
                         .font(.system(size: 9, weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -65,15 +177,15 @@ struct StatsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .accessibilityLabel("今天已专注 \(todayMinutes) 分钟，目标 \(target) 分钟，完成 \(completionPercent)%")
+            .accessibilityLabel("\(title)已专注 \(minutes) 分钟，目标 \(target) 分钟，完成 \(completion)%")
 
             VStack(alignment: .leading, spacing: 5) {
-                Text("今天")
+                Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(todayMinutes)")
+                    Text("\(minutes)")
                         .font(.system(size: 40, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
@@ -82,33 +194,34 @@ struct StatsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text("目标 \(target) 分钟")
+                Text(detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
 
-                if calendarTodayMinutes > 0 {
-                    Text("含日历 \(calendarTodayMinutes) 分钟")
+                if calendarMinutes > 0 {
+                    Text("含日历 \(calendarMinutes) 分钟")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .monospacedDigit()
                 }
 
                 HStack(spacing: 8) {
-                    Text("完成 \(completionPercent)%")
+                    Text("完成 \(completion)%")
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(accent)
 
                     Text("·")
                         .foregroundStyle(.tertiary)
 
-                    Text("\(history.todayCount) 个专注")
+                    Text("\(count) 个专注")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.top, 2)
 
                 if !rings.isEmpty {
-                    ringsBadge
+                    ringsBadge(total: rings.count, closed: closed)
                         .padding(.top, 1)
                 }
 
@@ -122,8 +235,8 @@ struct StatsView: View {
     }
 
     /// 每个分类一圈：颜色跟随分类，各自按自己的目标闭合。
-    private var rings: [ActivityRing] {
-        todayStats.compactMap { stat in
+    private func rings(for stats: [CategoryStat]) -> [ActivityRing] {
+        stats.compactMap { stat in
             guard stat.targetMinutes > 0 else { return nil }
             return ActivityRing(
                 id: stat.id,
@@ -133,19 +246,14 @@ struct StatsView: View {
         }
     }
 
-    private var closedRingCount: Int {
-        rings.filter(\.isClosed).count
-    }
-
-    private var ringsBadge: some View {
-        let total = rings.count
-        let allClosed = total > 0 && closedRingCount == total
+    private func ringsBadge(total: Int, closed: Int) -> some View {
+        let allClosed = total > 0 && closed == total
 
         return HStack(spacing: 5) {
             Image(systemName: allClosed ? "checkmark.circle.fill" : "circle.circle")
                 .font(.system(size: 10, weight: .bold))
 
-            Text(allClosed ? "全部 \(total) 圈闭合" : "\(closedRingCount)/\(total) 圈闭合")
+            Text(allClosed ? "全部 \(total) 圈闭合" : "\(closed)/\(total) 圈闭合")
                 .font(.caption2.weight(.semibold))
                 .monospacedDigit()
         }
@@ -156,23 +264,15 @@ struct StatsView: View {
             Capsule()
                 .fill(allClosed ? accent.opacity(0.14) : Color.primary.opacity(0.06))
         )
-        .animation(.easeOut(duration: 0.25), value: closedRingCount)
+        .animation(.easeOut(duration: 0.25), value: closed)
     }
 
-    private var completionPercent: Int {
-        Int((Double(todayMinutes) / Double(target) * 100).rounded())
-    }
-
-    private var todayMinutes: Int {
-        todayStats.reduce(0) { $0 + $1.minutes }
-    }
-
-    // MARK: - 7 天
+    // MARK: - 本周每天
 
     private var weekCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                Text("最近 7 天")
+                Text("本周 · 每天")
                     .font(.subheadline.weight(.semibold))
 
                 Spacer()
@@ -188,7 +288,7 @@ struct StatsView: View {
                     x: .value("日期", day.label),
                     y: .value("分钟", day.minutes)
                 )
-                .foregroundStyle(day.isToday ? accent : accent.opacity(0.35))
+                .foregroundStyle(barColor(for: day))
                 .cornerRadius(4)
             }
             .chartXAxis {
@@ -197,17 +297,43 @@ struct StatsView: View {
                         if let label = value.as(String.self) {
                             Text(label)
                                 .font(.caption2)
-                                .foregroundStyle(label == "今天" ? accent : Color.secondary)
+                                .foregroundStyle(highlightedWeekday == label ? accent : Color.secondary)
                         }
                     }
                 }
             }
             .chartYAxis(.hidden)
             .chartXScale(domain: weekDays.map(\.label))
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    Rectangle()
+                        .fill(.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard let plotFrame = proxy.plotFrame else { return }
+                            let x = location.x - geometry[plotFrame].origin.x
+                            guard let label: String = proxy.value(atX: x),
+                                  let day = weekDays.first(where: { $0.label == label })
+                            else { return }
+                            selectDay(day.start)
+                        }
+                }
+            }
             .frame(height: 112)
+            .help("点柱子查看那一天的统计")
         }
         .padding(16)
         .background(cardBackground)
+    }
+
+    private func barColor(for day: DayStat) -> Color {
+        if scope == .day {
+            return day.isSelected ? accent : accent.opacity(0.22)
+        }
+        if day.isToday {
+            return accent
+        }
+        return accent.opacity(day.isFuture ? 0.08 : 0.35)
     }
 
     // MARK: - 分类
@@ -215,7 +341,7 @@ struct StatsView: View {
     private var categoryCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("今天 · 分类")
+                Text(scope == .week ? "本周 · 分类" : "\(selectedDayTitle) · 分类")
                     .font(.subheadline.weight(.semibold))
 
                 Spacer()
@@ -226,7 +352,7 @@ struct StatsView: View {
             }
 
             VStack(spacing: 12) {
-                ForEach(todayStats) { stat in
+                ForEach(currentStats) { stat in
                     categoryRow(stat)
                 }
             }
@@ -249,6 +375,7 @@ struct StatsView: View {
 
                 Text(stat.name)
                     .font(.callout)
+                    .lineLimit(1)
 
                 Spacer(minLength: 6)
 
@@ -309,14 +436,146 @@ struct StatsView: View {
         return min(1, Double(stat.minutes) / Double(stat.targetMinutes))
     }
 
-    // MARK: - 数据
+    // MARK: - 日期
 
-    private var todayStats: [CategoryStat] {
-        stats(for: records(on: Date()))
+    private var todayStart: Date {
+        FocusDay.start(of: Date())
     }
 
-    private var calendarTodayMinutes: Int {
-        let interval = FocusDay.interval(containing: Date())
+    /// 本周第一天（周一）的专注日起点。
+    private var weekStart: Date {
+        let calendar = Calendar.current
+        // weekday: 1 = 周日, 2 = 周一 … 7 = 周六
+        let weekday = calendar.component(.weekday, from: todayStart)
+        let daysFromMonday = (weekday + 5) % 7
+        return calendar.date(byAdding: .day, value: -daysFromMonday, to: todayStart) ?? todayStart
+    }
+
+    /// 本周 7 天的专注日起点，周一到周日。
+    private var weekDayStarts: [Date] {
+        let calendar = Calendar.current
+        return (0..<7).compactMap { offset in
+            calendar.date(byAdding: .day, value: offset, to: weekStart)
+        }
+    }
+
+    /// 本周已经过去的天数（含今天），本周目标按这个天数折算。
+    private var elapsedWeekDays: Int {
+        max(1, weekDayStarts.filter { $0 <= todayStart }.count)
+    }
+
+    private var weekRangeText: String {
+        guard let last = weekDayStarts.last else { return "" }
+        return "\(Self.monthDayFormatter.string(from: weekStart)) – \(Self.monthDayFormatter.string(from: last))"
+    }
+
+    private var selectedDayIsToday: Bool {
+        Calendar.current.isDate(selectedDay, inSameDayAs: todayStart)
+    }
+
+    private var selectedDayTitle: String {
+        if selectedDayIsToday {
+            return "今天 · \(Self.monthDayFormatter.string(from: selectedDay))"
+        }
+        return "\(Self.monthDayFormatter.string(from: selectedDay)) · \(Self.weekdayFormatter.string(from: selectedDay))"
+    }
+
+    private var canSelectPreviousDay: Bool {
+        selectedDay > weekStart
+    }
+
+    private var canSelectNextDay: Bool {
+        selectedDay < todayStart
+    }
+
+    private func shiftSelectedDay(by days: Int) {
+        let calendar = Calendar.current
+        guard let day = calendar.date(byAdding: .day, value: days, to: selectedDay) else { return }
+        selectDay(day)
+    }
+
+    private func selectDay(_ day: Date) {
+        let start = FocusDay.start(of: day)
+        selectedDay = min(max(start, weekStart), todayStart)
+        scope = .day
+    }
+
+    // MARK: - 本周分天数据
+
+    private var weekDays: [DayStat] {
+        let calendar = Calendar.current
+        return weekDayStarts.enumerated().compactMap { offset, day in
+            guard offset < Self.weekdayLabels.count else { return nil }
+            let isToday = calendar.isDate(day, inSameDayAs: todayStart)
+            let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
+            return DayStat(
+                id: day,
+                start: day,
+                label: Self.weekdayLabels[offset],
+                minutes: isFuture(day) ? 0 : records(on: day).reduce(0) { $0 + $1.minutes },
+                isToday: isToday,
+                isSelected: isSelected,
+                isFuture: isFuture(day)
+            )
+        }
+    }
+
+    private func isFuture(_ day: Date) -> Bool {
+        day > todayStart
+    }
+
+    private var highlightedWeekday: String? {
+        if scope == .day {
+            return weekDays.first(where: \.isSelected)?.label
+        }
+        return weekDays.first(where: \.isToday)?.label
+    }
+
+    private var weekRecords: [SessionRecord] {
+        weekDayStarts.flatMap { records(on: $0) }
+    }
+
+    private var weekMinutes: Int {
+        weekRecords.reduce(0) { $0 + $1.minutes }
+    }
+
+    /// 本周目标：日均目标 × 已过天数，避免周初就被满周目标压住。
+    private var weekTarget: Int {
+        dailyTarget * elapsedWeekDays
+    }
+
+    private var weekStats: [CategoryStat] {
+        stats(for: weekRecords, targetMinutes: weekTarget)
+    }
+
+    private var dayRecords: [SessionRecord] {
+        records(on: selectedDay)
+    }
+
+    private var dayMinutes: Int {
+        dayRecords.reduce(0) { $0 + $1.minutes }
+    }
+
+    private var dayStats: [CategoryStat] {
+        stats(for: dayRecords, targetMinutes: dailyTarget)
+    }
+
+    private var currentStats: [CategoryStat] {
+        scope == .week ? weekStats : dayStats
+    }
+
+    // MARK: - 日历补充
+
+    private var dayCalendarMinutes: Int {
+        calendarMinutes(on: selectedDay)
+    }
+
+    private var weekCalendarMinutes: Int {
+        weekDayStarts.reduce(0) { $0 + calendarMinutes(on: $1) }
+    }
+
+    private func calendarMinutes(on day: Date) -> Int {
+        let interval = FocusDay.interval(containing: day)
         return calendarEntries
             .compactMap { $0.clipped(to: interval)?.minutes }
             .reduce(0, +)
@@ -338,41 +597,17 @@ struct StatsView: View {
         return history.records(on: date) + calendarRecords
     }
 
-    private var weekMinutes: Int {
-        weekDays.reduce(0) { $0 + $1.minutes }
-    }
-
-    private var weekDays: [DayStat] {
-        let calendar = Calendar.current
-        let today = FocusDay.start(of: Date())
-
-        return (0..<7).reversed().compactMap { offset in
-            guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else {
-                return nil
-            }
-            let minutes = records(on: day).reduce(0) { $0 + $1.minutes }
-            let label = offset == 0 ? "今天" : Self.weekdayFormatter.string(from: day)
-            return DayStat(id: day, label: label, minutes: minutes, isToday: offset == 0)
-        }
-    }
-
     private func reloadCalendarEntries() {
         calendar.refresh()
-
-        let calendar = Calendar.current
-        let today = FocusDay.start(of: Date())
-        guard let start = calendar.date(byAdding: .day, value: -6, to: today) else {
-            calendarEntries = []
-            return
-        }
+        // 本周最多往回看 6 天，4:00 分界也不用额外多取。
         calendarEntries = self.calendar.focusEntries(
-            from: start,
+            from: FocusDay.start(offsetBy: -6, from: Date()),
             to: Date(),
             categories: categories.items
         )
     }
 
-    private func stats(for records: [SessionRecord]) -> [CategoryStat] {
+    private func stats(for records: [SessionRecord], targetMinutes: Int) -> [CategoryStat] {
         let totalRatio = categories.items.reduce(0) { $0 + max(0, $1.ratio) }
         let fallback = 1.0 / Double(max(1, categories.items.count))
 
@@ -412,7 +647,7 @@ struct StatsView: View {
                     symbol: bucket.symbol,
                     color: bucket.color,
                     minutes: bucket.minutes,
-                    targetMinutes: Int((Double(target) * bucket.targetShare).rounded()),
+                    targetMinutes: Int((Double(targetMinutes) * bucket.targetShare).rounded()),
                     targetShare: bucket.targetShare
                 )
             }
@@ -437,15 +672,29 @@ struct StatsView: View {
             }
     }
 
+    private static let weekdayLabels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
     private static let weekdayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "EEE"
         return formatter
     }()
+
+    private static let monthDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日"
+        return formatter
+    }()
 }
 
 // MARK: - 数据类型
+
+private enum StatsScope: Hashable {
+    case week
+    case day
+}
 
 private struct CategoryStat: Identifiable {
     let id: String
@@ -459,9 +708,12 @@ private struct CategoryStat: Identifiable {
 
 private struct DayStat: Identifiable {
     let id: Date
+    let start: Date
     let label: String
     let minutes: Int
     let isToday: Bool
+    let isSelected: Bool
+    let isFuture: Bool
 }
 
 private struct Bucket {

@@ -56,12 +56,46 @@ struct SettingsView: View {
             }
         }
         .frame(width: 640, height: 560)
+        .background {
+            SettingsWindowReader { window in
+                // 确保设置窗口成为 key window，供系统输入法使用。
+                SettingsWindowActivation.takeFocus(of: window)
+            }
+        }
         .onAppear {
-            NSApp.activate()
-            NSApp.keyWindow?.makeKeyAndOrderFront(nil)
             // 重新打开设置窗口时也刷新统计页。
             statsRefreshToken &+= 1
+            // 复用窗口时 viewDidMoveToWindow 不会再触发，这里再次激活窗口。
+            SettingsWindowActivation.focusSettingsWindow()
         }
+    }
+}
+
+/// 把 SwiftUI 视图所在的 NSWindow 交给调用方，用来在窗口出现后主动获取焦点。
+private struct SettingsWindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> WindowReportingView {
+        let view = WindowReportingView()
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowReportingView, context: Context) {
+        nsView.onWindow = onWindow
+    }
+}
+
+private final class WindowReportingView: NSView {
+    var onWindow: ((NSWindow) -> Void)?
+
+    /// 只用来读取所在窗口，不参与点击，避免挡住设置页里的控件。
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        onWindow?(window)
     }
 }
 
@@ -393,6 +427,7 @@ private struct UpdateSettingsSection: View {
 private struct CategorySettingsView: View {
     @Bindable var settings: AppSettings
     @Bindable var categories: CategoryStore
+    @State private var categoryToEdit: UUID?
 
     var body: some View {
         Form {
@@ -400,17 +435,12 @@ private struct CategorySettingsView: View {
                 HStack(spacing: 8) {
                     Text("每天目标")
                     Spacer()
-                    TextField("", value: $settings.dailyTargetMinutes, format: .number)
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .monospacedDigit()
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 64)
+                    NumberField(value: $settings.dailyTargetMinutes, range: 30...720, width: 64)
                     Text("分钟")
                     Stepper("", value: $settings.dailyTargetMinutes, in: 30...720, step: 30)
                         .labelsHidden()
                 }
-                Text("按下面的百分比分配给各分类，分类右边的分钟数会自动算出来。")
+                Text("按下面的百分比分配给各分类，分类右边的分钟数会自动算出来。新分类默认 0%，不会自动分走其他分类的比例。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
@@ -422,13 +452,14 @@ private struct CategorySettingsView: View {
                     CategoryRow(
                         categoryID: category.id,
                         store: categories,
-                        dailyTargetMinutes: settings.dailyTargetMinutes
+                        dailyTargetMinutes: settings.dailyTargetMinutes,
+                        categoryToEdit: $categoryToEdit
                     )
                 }
 
                 HStack {
                     Button {
-                        categories.add()
+                        categoryToEdit = categories.add()
                     } label: {
                         Label("添加分类", systemImage: "plus")
                     }
@@ -445,18 +476,59 @@ private struct CategorySettingsView: View {
             } header: {
                 Text("目标占比")
             } footer: {
-                if categories.totalPercent == 100 {
-                    Text("占比合计 100%，每天 \(settings.dailyTargetMinutes) 分钟。")
-                        .font(.caption)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("点击分类名称或铅笔图标即可输入；添加分类后会直接选中名称。")
                         .foregroundStyle(.secondary)
-                } else {
-                    Text("占比合计 \(categories.totalPercent)%，统计页会按相对比例换算。")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    if categories.totalPercent == 100 {
+                        Text("占比合计 100%，每天 \(settings.dailyTargetMinutes) 分钟。")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("占比合计 \(categories.totalPercent)%，统计页会按相对比例换算。")
+                            .foregroundStyle(.orange)
+                    }
                 }
+                .font(.caption)
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// 数字输入框：编辑期间只改本地草稿，回车或失焦时才写回模型。
+/// 直接用 value + format 绑定会在重绘时覆盖正在输入的内容，用草稿可以保证打字不被打断。
+private struct NumberField: View {
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    var width: CGFloat = 56
+
+    @State private var text = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        TextField("", text: $text)
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .monospacedDigit()
+            .multilineTextAlignment(.trailing)
+            .frame(width: width)
+            .focused($isFocused)
+            .onSubmit(commit)
+            .onChange(of: isFocused) { _, focused in
+                if !focused { commit() }
+            }
+            .onChange(of: value) { _, newValue in
+                // 用 Stepper 或别处改值时同步显示，正在输入时不打断。
+                if !isFocused { text = "\(newValue)" }
+            }
+            .onAppear { text = "\(value)" }
+    }
+
+    private func commit() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = Int(trimmed) ?? value
+        let clamped = min(range.upperBound, max(range.lowerBound, parsed))
+        value = clamped
+        text = "\(clamped)"
     }
 }
 
@@ -464,6 +536,7 @@ private struct CategoryRow: View {
     let categoryID: UUID
     var store: CategoryStore
     let dailyTargetMinutes: Int
+    @Binding var categoryToEdit: UUID?
 
     /// 本地草稿：中文输入法拼写过程中不写回模型，避免候选词被重绘打断。
     @State private var draftName = ""
@@ -512,6 +585,7 @@ private struct CategoryRow: View {
             TextField("分类名称", text: $draftName)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("分类名称")
                 .focused($isNameFocused)
                 .onSubmit(commitName)
                 .onChange(of: isNameFocused) { _, focused in
@@ -520,17 +594,33 @@ private struct CategoryRow: View {
                 .onChange(of: category?.name) { _, newName in
                     if !isNameFocused { draftName = newName ?? "" }
                 }
-                .onAppear { draftName = category?.name ?? "" }
+                .onAppear {
+                    draftName = category?.name ?? ""
+                    if categoryToEdit == categoryID {
+                        Task { @MainActor in isNameFocused = true }
+                    }
+                }
+                .onChange(of: categoryToEdit) { _, newID in
+                    guard newID == categoryID else { return }
+                    isNameFocused = true
+                }
                 .onDisappear(perform: commitName)
+
+            Button {
+                isNameFocused = true
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.system(size: 12))
+                    .frame(width: 20, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("编辑分类名称")
+            .accessibilityLabel("编辑分类名称")
 
             Spacer(minLength: 12)
 
-            TextField("", value: percentBinding, format: .number)
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .frame(width: 52)
+            NumberField(value: percentBinding, range: 0...100, width: 52)
 
             Text("%")
                 .foregroundStyle(.secondary)

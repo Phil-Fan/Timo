@@ -327,7 +327,10 @@ struct PopoverView: View {
 
     private func openSettingsWindow() {
         onCollapse?()
-        NSApp.activate()
-        openSettings()
+        if let open = SettingsLauncher.open {
+            open()
+        } else {
+            openSettings()
+        }
     }
 }

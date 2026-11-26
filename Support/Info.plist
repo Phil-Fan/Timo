@@ -26,8 +26,6 @@
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
-	<key>LSUIElement</key>
-	<true/>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>番茄钟需要访问日历，以便把你完成的专注时段写入你选择的日历，并把标题以分类名开头的日程计入统计。</string>
 	<key>NSCalendarsUsageDescription</key>
